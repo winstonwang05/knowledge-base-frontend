@@ -6,15 +6,15 @@ interface VersionState {
   versions: DocumentVersion[];
   currentVersion: DocumentVersion | null;
   isLoading: boolean;
+  isLoadingDetail: boolean;
   isComparing: boolean;
   compareResult: { old: DocumentVersion; new: DocumentVersion; diff: string } | null;
 
   // Actions
   fetchVersions: (documentId: string) => Promise<void>;
-  fetchVersion: (documentId: string, versionId: string) => Promise<void>;
-  restoreVersion: (documentId: string, versionId: string) => Promise<void>;
+  fetchVersion: (documentId: string, versionId: string) => Promise<DocumentVersion>;
+  restoreVersion: (documentId: string, versionId: string, reason?: string) => Promise<DocumentVersion>;
   compareVersions: (documentId: string, versionId1: string, versionId2: string) => Promise<void>;
-  createSnapshot: (documentId: string, changeLog?: string) => Promise<void>;
   reset: () => void;
 }
 
@@ -22,6 +22,7 @@ export const useVersionStore = create<VersionState>((set, get) => ({
   versions: [],
   currentVersion: null,
   isLoading: false,
+  isLoadingDetail: false,
   isComparing: false,
   compareResult: null,
 
@@ -37,28 +38,25 @@ export const useVersionStore = create<VersionState>((set, get) => ({
   },
 
   fetchVersion: async (documentId: string, versionId: string) => {
-    set({ isLoading: true });
+    set({ isLoadingDetail: true, currentVersion: null });
     try {
       const version = await versionService.getVersion(documentId, versionId);
-      set({ currentVersion: version, isLoading: false });
+      set({ currentVersion: version, isLoadingDetail: false });
+      return version;
     } catch (error) {
-      set({ isLoading: false });
+      set({ isLoadingDetail: false });
       throw error;
     }
   },
 
-  restoreVersion: async (documentId: string, versionId: string) => {
-    try {
-      await versionService.restoreVersion(documentId, versionId);
-      // 重新获取版本列表
-      await get().fetchVersions(documentId);
-    } catch (error) {
-      throw error;
-    }
+  restoreVersion: async (documentId: string, versionId: string, reason?: string) => {
+    const restored = await versionService.restoreVersion(documentId, versionId, reason);
+    await get().fetchVersions(documentId);
+    return restored;
   },
 
   compareVersions: async (documentId: string, versionId1: string, versionId2: string) => {
-    set({ isComparing: true });
+    set({ isComparing: true, compareResult: null });
     try {
       const result = await versionService.compareVersions(documentId, versionId1, versionId2);
       set({ compareResult: result, isComparing: false });
@@ -68,21 +66,13 @@ export const useVersionStore = create<VersionState>((set, get) => ({
     }
   },
 
-  createSnapshot: async (documentId: string, changeLog?: string) => {
-    try {
-      const newVersion = await versionService.createSnapshot(documentId, changeLog);
-      set((state) => ({
-        versions: [newVersion, ...state.versions],
-      }));
-    } catch (error) {
-      throw error;
-    }
-  },
-
   reset: () => {
     set({
       versions: [],
       currentVersion: null,
+      isLoading: false,
+      isLoadingDetail: false,
+      isComparing: false,
       compareResult: null,
     });
   },

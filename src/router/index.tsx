@@ -283,7 +283,7 @@ const routes: RouteObject[] = [
       {
         path: 'documents/:id/versions',
         element: (
-          <ProtectedRoute requiredPermissions={[PERMISSIONS.documentVersion]}>
+          <ProtectedRoute requiredPermissions={[PERMISSIONS.documentVersion, PERMISSIONS.documentList]}>
             <Suspense fallback={<LoadingFallback />}>
               <DocumentVersionsPage />
             </Suspense>

@@ -25,6 +25,7 @@ import {
   TeamOutlined,
   MessageOutlined,
   FileTextOutlined,
+  HistoryOutlined,
 } from '@ant-design/icons';
 import ReactMarkdown from 'react-markdown';
 import { normalizeMarkdown } from '../utils/markdown';
@@ -41,7 +42,7 @@ import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
 import 'dayjs/locale/zh-cn';
 import type { Dayjs } from 'dayjs';
-import { PERMISSIONS, hasPermission } from '@/utils/permission';
+import { PERMISSIONS, hasAnyPermission, hasPermission } from '@/utils/permission';
 
 // 扩展 dayjs 插件
 dayjs.extend(relativeTime);
@@ -189,6 +190,7 @@ export const DocumentDetailPage: React.FC = () => {
   const { user } = useAuthStore();
   const { enableAI, enableComments } = useAppStore();
   const canEditDocument = hasPermission(user, PERMISSIONS.documentEdit);
+  const canViewVersions = hasAnyPermission(user, [PERMISSIONS.documentVersion, PERMISSIONS.documentList]);
   const { currentDocument, isLoading, fetchDocument, likeDocument, prevDocument, nextDocument } = useDocumentStore();
   const { toggleFavorite, checkFavorite, loadFavorites, favorites } = useFavoriteStore();
 
@@ -1213,6 +1215,18 @@ export const DocumentDetailPage: React.FC = () => {
             }}>
               {currentDoc.status === 1 ? '已发布' : currentDoc.status === 3 ? '审核中' : '草稿'}
             </span>
+            {currentDoc.status === 1 && currentDoc.version && (
+              <span style={{
+                padding: '6px 12px',
+                borderRadius: styles.radiusLg,
+                fontSize: '12px',
+                fontWeight: 600,
+                background: 'rgba(16, 185, 129, 0.1)',
+                color: styles.success,
+              }}>
+                v{currentDoc.version}
+              </span>
+            )}
             {tags.map((tag) => (
               <span key={tag} style={{
                 padding: '6px 12px',
@@ -1436,6 +1450,23 @@ export const DocumentDetailPage: React.FC = () => {
 
               return null;
             })()}
+            {canViewVersions && (currentDoc.status === 1 || (user?.id && (
+              String(currentDoc.authorId) === String(user.id) ||
+              String(currentDoc.author?.id) === String(user.id)
+            ))) && (
+              <Button
+                icon={<HistoryOutlined />}
+                onClick={() => navigate(`/documents/${currentDoc.id}/versions`)}
+                style={{
+                  background: styles.bgPrimary,
+                  color: styles.textPrimary,
+                  border: `1px solid ${styles.borderColor}`,
+                  fontWeight: 600,
+                }}
+              >
+                版本历史
+              </Button>
+            )}
           </div>
         </div>
 
