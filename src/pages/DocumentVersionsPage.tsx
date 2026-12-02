@@ -26,8 +26,9 @@ import { useParams, useNavigate } from 'react-router-dom';
 import { PageHeader } from '@/components/common';
 import UserAvatar from '@/components/common/UserAvatar';
 import { useAuthStore, useVersionStore } from '@/stores';
-import { DocumentVersion } from '@/types';
-import { PERMISSIONS, hasAnyPermission } from '@/utils/permission';
+import { documentService } from '@/services/document.service';
+import { Document, DocumentVersion } from '@/types';
+import { PERMISSIONS, getUserRoles, hasAnyPermission } from '@/utils/permission';
 import dayjs from 'dayjs';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -46,7 +47,17 @@ export const DocumentVersionsPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { user } = useAuthStore();
-  const canRestore = hasAnyPermission(user, [PERMISSIONS.documentVersion, PERMISSIONS.documentEdit]);
+  const [doc, setDoc] = useState<Document | null>(null);
+
+  const isOwner = !!user?.id && (
+    String(doc?.authorId) === String(user.id) ||
+    String(doc?.author?.id) === String(user.id)
+  );
+  const isAdmin = getUserRoles(user).some((r) =>
+    ['ROLE_ADMIN', 'ROLE_SUPER_ADMIN', 'ADMIN', 'SUPER_ADMIN'].includes(r)
+  );
+  const canRestore = hasAnyPermission(user, [PERMISSIONS.documentVersion, PERMISSIONS.documentEdit])
+    && !!doc && (isOwner || isAdmin);
   const {
     versions,
     currentVersion,
@@ -67,10 +78,23 @@ export const DocumentVersionsPage: React.FC = () => {
   const [compareModalVisible, setCompareModalVisible] = useState(false);
 
   useEffect(() => {
+    let active = true;
     if (id) {
       fetchVersions(id);
+      documentService.getDocument(id)
+        .then((loadedDoc) => {
+          if (active) {
+            setDoc(loadedDoc);
+          }
+        })
+        .catch(() => {
+          // 忽略文档详情加载失败，保持恢复按钮隐藏
+        });
+    } else {
+      setDoc(null);
     }
     return () => {
+      active = false;
       reset();
     };
   }, [id, fetchVersions, reset]);
@@ -136,6 +160,14 @@ export const DocumentVersionsPage: React.FC = () => {
             >
               比较版本
             </Button>
+            {canRestore && (
+              <Button
+                icon={<HistoryOutlined />}
+                onClick={() => navigate(`/documents/${id}/autosave-history`)}
+              >
+                自动保存历史
+              </Button>
+            )}
             <Button onClick={() => navigate(`/documents/${id}`)}>返回文档</Button>
           </Space>
         }
@@ -190,7 +222,7 @@ export const DocumentVersionsPage: React.FC = () => {
                       <Popconfirm
                         key="restore"
                         title="确定要恢复到此版本吗？"
-                        description="恢复后将把文档内容回滚至此版本并生成新版本号"
+                        description="恢复后将回滚至此版本并生成新版本号；当前未发布的编辑内容会自动备份到自动保存历史"
                         onConfirm={(e) => {
                           e?.stopPropagation();
                           handleRestore(version.id);

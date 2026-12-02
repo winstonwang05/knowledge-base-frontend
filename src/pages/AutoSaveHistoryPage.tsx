@@ -1,11 +1,12 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { Button, List, Spin, message, Pagination, Tag } from 'antd';
+import { Button, List, Spin, message, Pagination, Tag, Space } from 'antd';
 import {
   HistoryOutlined,
   RollbackOutlined,
   ClockCircleOutlined,
   FileTextOutlined,
+  CopyOutlined,
 } from '@ant-design/icons';
 import { documentService } from '@/services';
 import ReactMarkdown from 'react-markdown';
@@ -98,6 +99,32 @@ const AutoSaveHistoryPage: React.FC = () => {
     return formatTime(dateStr);
   };
 
+  const handleCopyContent = async () => {
+    if (!selectedContent) {
+      message.warning('当前快照没有可复制的正文内容');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(selectedContent);
+      message.success('已复制 Markdown 原文，可前往编辑页粘贴恢复');
+    } catch {
+      const textarea = document.createElement('textarea');
+      textarea.value = selectedContent;
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      try {
+        document.execCommand('copy');
+        message.success('已复制 Markdown 原文，可前往编辑页粘贴恢复');
+      } catch {
+        message.error('复制失败，请手动选中内容复制');
+      } finally {
+        document.body.removeChild(textarea);
+      }
+    }
+  };
+
   return (
     <div style={{ padding: '8px 24px 24px 8px', maxWidth: 1400, margin: '0', height: 'calc(100vh - 32px)', display: 'flex', flexDirection: 'column' }}>
       {/* 页面头部 */}
@@ -126,6 +153,12 @@ const AutoSaveHistoryPage: React.FC = () => {
           </p>
         </div>
         <div style={{ display: 'flex', gap: 12 }}>
+          <Button
+            icon={<HistoryOutlined />}
+            onClick={() => navigate(`/documents/${documentId}/versions`)}
+          >
+            版本历史
+          </Button>
           <Button
             icon={<RollbackOutlined />}
             onClick={() => navigate(`/drafts`)}
@@ -278,11 +311,21 @@ const AutoSaveHistoryPage: React.FC = () => {
               {selectedSnapshot ? selectedSnapshot.title || '未命名文档' : '选择快照查看内容'}
             </span>
             {selectedSnapshot && (
-              <Tag color="blue">
-                {formatTime(selectedSnapshot.savedAt)}
-                {' · '}
-                {selectedSnapshot.contentLength?.toLocaleString() || 0} 字
-              </Tag>
+              <Space size={8}>
+                <Tag color="blue" style={{ marginRight: 0 }}>
+                  {formatTime(selectedSnapshot.savedAt)}
+                  {' · '}
+                  {selectedSnapshot.contentLength?.toLocaleString() || 0} 字
+                </Tag>
+                <Button
+                  size="small"
+                  icon={<CopyOutlined />}
+                  disabled={!selectedContent}
+                  onClick={handleCopyContent}
+                >
+                  复制原文
+                </Button>
+              </Space>
             )}
           </div>
           <div style={{
