@@ -93,6 +93,7 @@ export interface Document {
   publishTime?: string;
   fileSize?: number;        // 文件大小（字节），后端 DocumentVO 返回
   contentLength?: number;   // 内容长度（字符数），后端 DocumentVO 返回
+  version?: number;         // 当前生效版本号
   autoSaveDismissed?: number; // 自动保存提示关闭状态：null=非自动保存, 0=未关闭, 1=已关闭
 }
 
@@ -383,11 +384,16 @@ export interface SearchResponse {
 export interface DocumentVersion {
   id: string;
   documentId: string;
-  version: string;
+  version: number | string;
   title: string;
-  content: string;
+  summary?: string;
+  content?: string;
   changeLog?: string;
-  author: User;
+  changeDescription?: string;
+  changeSize?: number;
+  operatorId?: string;
+  operatorName?: string;
+  author?: Partial<User>;
   createdAt: string;
   isCurrent: boolean;
 }

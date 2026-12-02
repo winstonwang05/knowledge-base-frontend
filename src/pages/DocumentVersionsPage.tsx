@@ -25,8 +25,9 @@ import {
 import { useParams, useNavigate } from 'react-router-dom';
 import { PageHeader } from '@/components/common';
 import UserAvatar from '@/components/common/UserAvatar';
-import { useVersionStore } from '@/stores';
+import { useAuthStore, useVersionStore } from '@/stores';
 import { DocumentVersion } from '@/types';
+import { PERMISSIONS, hasAnyPermission } from '@/utils/permission';
 import dayjs from 'dayjs';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -34,15 +35,34 @@ import rehypeRaw from 'rehype-raw';
 
 const { Text } = Typography;
 
+const getOperatorName = (version?: DocumentVersion | null) =>
+  version?.author?.username || version?.operatorName || '系统用户';
+
+const getChangeText = (version?: DocumentVersion | null) =>
+  version?.changeLog || version?.changeDescription || '-';
+
 export const DocumentVersionsPage: React.FC = () => {
   const { message } = App.useApp();
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const { versions, isLoading, isComparing, compareResult, fetchVersions, restoreVersion, compareVersions } =
-    useVersionStore();
+  const { user } = useAuthStore();
+  const canRestore = hasAnyPermission(user, [PERMISSIONS.documentVersion, PERMISSIONS.documentEdit]);
+  const {
+    versions,
+    currentVersion,
+    isLoading,
+    isLoadingDetail,
+    isComparing,
+    compareResult,
+    fetchVersions,
+    fetchVersion,
+    restoreVersion,
+    compareVersions,
+    reset,
+  } = useVersionStore();
 
   const [selectedVersions, setSelectedVersions] = useState<string[]>([]);
-  const [previewVersion, setPreviewVersion] = useState<DocumentVersion | null>(null);
+  const [previewSummaryVersion, setPreviewSummaryVersion] = useState<DocumentVersion | null>(null);
   const [previewVisible, setPreviewVisible] = useState(false);
   const [compareModalVisible, setCompareModalVisible] = useState(false);
 
@@ -50,24 +70,32 @@ export const DocumentVersionsPage: React.FC = () => {
     if (id) {
       fetchVersions(id);
     }
-  }, [id]);
+    return () => {
+      reset();
+    };
+  }, [id, fetchVersions, reset]);
 
   const handleRestore = async (versionId: string) => {
     if (!id) return;
 
     try {
       await restoreVersion(id, versionId);
+      setSelectedVersions([]);
       message.success('版本恢复成功');
-      // 重新获取版本列表
-      await fetchVersions(id);
     } catch (error) {
-      // Error handled
+      // 请求拦截器已统一提示错误信息
     }
   };
 
-  const handlePreview = (version: DocumentVersion) => {
-    setPreviewVersion(version);
+  const handlePreview = async (version: DocumentVersion) => {
+    if (!id) return;
+    setPreviewSummaryVersion(version);
     setPreviewVisible(true);
+    try {
+      await fetchVersion(id, version.id);
+    } catch (error) {
+      // 请求拦截器已统一提示错误信息
+    }
   };
 
   const handleCompare = () => {
@@ -89,15 +117,20 @@ export const DocumentVersionsPage: React.FC = () => {
     return <Tag>历史版本</Tag>;
   };
 
+  const detailVersion =
+    currentVersion && currentVersion.id === previewSummaryVersion?.id
+      ? currentVersion
+      : previewSummaryVersion;
+
   return (
     <div>
       <PageHeader
         title="版本历史"
-        subtitle="查看和恢复文档历史版本"
+        subtitle="查看文档正式发布版本记录，支持预览、对比与回滚"
         extra={
           <Space>
             <Button
-              icon={<RollbackOutlined />}
+              icon={<DiffOutlined />}
               disabled={selectedVersions.length !== 2}
               onClick={handleCompare}
             >
@@ -114,7 +147,7 @@ export const DocumentVersionsPage: React.FC = () => {
             <Result
               icon={<HistoryOutlined style={{ fontSize: 48, color: '#d9d9d9' }} />}
               title="暂无版本历史"
-              subTitle="该文档还没有任何版本记录"
+              subTitle="文档首次发布成功或审核通过后将自动生成 v1 版本"
             />
           ) : (
             <List
@@ -125,21 +158,25 @@ export const DocumentVersionsPage: React.FC = () => {
                   style={{
                     padding: '16px',
                     borderRadius: 8,
-                    background: '#fff',
+                    background: selectedVersions.includes(version.id) ? '#f0f7ff' : '#fff',
                     marginBottom: 8,
-                    border: '1px solid #f0f0f0',
+                    border: selectedVersions.includes(version.id)
+                      ? '1px solid #91caff'
+                      : '1px solid #f0f0f0',
                     cursor: 'pointer',
                   }}
                   onClick={() => {
                     const selectedIndex = selectedVersions.indexOf(version.id);
                     if (selectedIndex > -1) {
-                      setSelectedVersions(selectedVersions.filter((id) => id !== version.id));
+                      setSelectedVersions(selectedVersions.filter((itemId) => itemId !== version.id));
                     } else if (selectedVersions.length < 2) {
                       setSelectedVersions([...selectedVersions, version.id]);
+                    } else {
+                      setSelectedVersions([selectedVersions[1], version.id]);
                     }
                   }}
                   actions={[
-                    <Tooltip title="预览此版本">
+                    <Tooltip key="preview" title="预览此版本">
                       <Button
                         type="text"
                         icon={<EyeOutlined />}
@@ -149,14 +186,16 @@ export const DocumentVersionsPage: React.FC = () => {
                         }}
                       />
                     </Tooltip>,
-                    !version.isCurrent && (
+                    !version.isCurrent && canRestore && (
                       <Popconfirm
+                        key="restore"
                         title="确定要恢复到此版本吗？"
-                        description="恢复后将创建一个新版本"
+                        description="恢复后将把文档内容回滚至此版本并生成新版本号"
                         onConfirm={(e) => {
                           e?.stopPropagation();
                           handleRestore(version.id);
                         }}
+                        onCancel={(e) => e?.stopPropagation()}
                         okText="确定"
                         cancelText="取消"
                       >
@@ -181,7 +220,8 @@ export const DocumentVersionsPage: React.FC = () => {
                         }}
                       >
                         <UserAvatar
-                          src={version.author.avatar}
+                          src={version.author?.avatar}
+                          alt={getOperatorName(version)}
                           style={{
                             width: 48,
                             height: 48,
@@ -225,15 +265,15 @@ export const DocumentVersionsPage: React.FC = () => {
                     }
                     description={
                       <div>
-                        <Space size="large">
+                        <Space size="large" wrap>
                           <Text type="secondary">
                             <ClockCircleOutlined /> {dayjs(version.createdAt).format('YYYY-MM-DD HH:mm')}
                           </Text>
                           <Text type="secondary">
-                            <UserOutlined /> {version.author.username}
+                            <UserOutlined /> {getOperatorName(version)}
                           </Text>
-                          {version.changeLog && (
-                            <Text type="secondary">{version.changeLog}</Text>
+                          {(version.changeLog || version.changeDescription) && (
+                            <Text type="secondary">{getChangeText(version)}</Text>
                           )}
                         </Space>
                       </div>
@@ -248,20 +288,20 @@ export const DocumentVersionsPage: React.FC = () => {
 
       {/* 版本预览Modal */}
       <Modal
-        title={`版本预览 - ${previewVersion?.version}`}
+        title={`版本预览 - v${detailVersion?.version ?? ''}`}
         open={previewVisible}
         onCancel={() => setPreviewVisible(false)}
         footer={[
           <Button key="close" onClick={() => setPreviewVisible(false)}>
             关闭
           </Button>,
-          !previewVersion?.isCurrent && (
+          !detailVersion?.isCurrent && canRestore && (
             <Popconfirm
               key="restore"
               title="确定要恢复到此版本吗？"
               onConfirm={() => {
-                if (previewVersion && id) {
-                  handleRestore(previewVersion.id);
+                if (detailVersion && id) {
+                  handleRestore(detailVersion.id);
                   setPreviewVisible(false);
                 }
               }}
@@ -276,24 +316,26 @@ export const DocumentVersionsPage: React.FC = () => {
         ]}
         width={800}
       >
-        {previewVersion && (
+        {detailVersion && (
           <div>
             <Descriptions size="small" column={2} style={{ marginBottom: 16 }}>
-              <Descriptions.Item label="版本号">{previewVersion.version}</Descriptions.Item>
+              <Descriptions.Item label="版本号">v{detailVersion.version}</Descriptions.Item>
               <Descriptions.Item label="创建时间">
-                {dayjs(previewVersion.createdAt).format('YYYY-MM-DD HH:mm:ss')}
+                {dayjs(detailVersion.createdAt).format('YYYY-MM-DD HH:mm:ss')}
               </Descriptions.Item>
-              <Descriptions.Item label="创建人">{previewVersion.author.username}</Descriptions.Item>
+              <Descriptions.Item label="创建人">{getOperatorName(detailVersion)}</Descriptions.Item>
               <Descriptions.Item label="变更说明">
-                {previewVersion.changeLog || '-'}
+                {getChangeText(detailVersion)}
               </Descriptions.Item>
             </Descriptions>
             <Card title="内容预览" size="small">
-              <div style={{ maxHeight: 400, overflow: 'auto' }}>
-                <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeRaw]}>
-                  {previewVersion.content}
-                </ReactMarkdown>
-              </div>
+              <Spin spinning={isLoadingDetail}>
+                <div style={{ maxHeight: 400, overflow: 'auto' }}>
+                  <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeRaw]}>
+                    {detailVersion.content || ''}
+                  </ReactMarkdown>
+                </div>
+              </Spin>
             </Card>
           </div>
         )}
@@ -324,19 +366,19 @@ export const DocumentVersionsPage: React.FC = () => {
           <div>
             <Descriptions size="small" column={2} style={{ marginBottom: 16 }}>
               <Descriptions.Item label="旧版本">
-                v{compareResult.old.version} ({dayjs(compareResult.old.createdAt).format('YYYY-MM-DD')})
+                v{compareResult.old?.version} ({dayjs(compareResult.old?.createdAt).format('YYYY-MM-DD HH:mm')})
               </Descriptions.Item>
               <Descriptions.Item label="新版本">
-                v{compareResult.new.version} ({dayjs(compareResult.new.createdAt).format('YYYY-MM-DD')})
+                v{compareResult.new?.version} ({dayjs(compareResult.new?.createdAt).format('YYYY-MM-DD HH:mm')})
               </Descriptions.Item>
             </Descriptions>
             <Card title="差异对比" size="small">
               <div
                 dangerouslySetInnerHTML={{ __html: compareResult.diff }}
                 style={{
-                  maxHeight: 400,
+                  maxHeight: 450,
                   overflow: 'auto',
-                  fontFamily: 'Monaco, Menlo, monospace',
+                  fontFamily: 'Monaco, Menlo, Consolas, monospace',
                   fontSize: 13,
                 }}
               />
