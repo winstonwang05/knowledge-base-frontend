@@ -28,6 +28,8 @@ interface CustomAxiosRequestConfig extends AxiosRequestConfig {
   showLoading?: boolean;
   // 下载模式：返回完整 AxiosResponse 以便读取 Content-Disposition 等响应头
   _download?: boolean;
+  // 内部标记：是否已通过刷新Token重放过该请求，防止401死循环
+  _retry?: boolean;
 }
 
 /**
@@ -55,10 +57,29 @@ const request: AxiosInstance = axios.create({
  */
 let isRefreshing = false;
 
+interface PendingRequest {
+  resolve: (token: string) => void;
+  reject: (error: unknown) => void;
+}
+
 /**
  * 等待队列（Token刷新期间暂停的请求）
  */
-let requests: Array<(token: string) => void> = [];
+let requests: PendingRequest[] = [];
+
+function applyBearerToken(config: CustomAxiosRequestConfig, token: string): void {
+  const authHeader = `Bearer ${token}`;
+  if (!config.headers) {
+    config.headers = { Authorization: authHeader };
+    return;
+  }
+  const maybeAxiosHeaders = config.headers as { set?: (name: string, value: string) => void; Authorization?: string };
+  if (typeof maybeAxiosHeaders.set === 'function') {
+    maybeAxiosHeaders.set('Authorization', authHeader);
+  } else {
+    maybeAxiosHeaders.Authorization = authHeader;
+  }
+}
 
 /**
  * 请求拦截器
@@ -158,9 +179,12 @@ request.interceptors.response.use(
         return data.data !== undefined ? data.data : data;
       }
 
-      // 401未授权：清除Token并跳转登录页
+      // 401未授权：尝试无感刷新Token并重放，已重试或跳过认证则直接登出
       if (data.code === 401) {
-        if (!customConfig.skipAuth) {
+        if (!customConfig?.skipAuth && !customConfig?._retry) {
+          return handleTokenExpired(customConfig);
+        }
+        if (!customConfig?.skipAuth) {
           handleUnauthorized();
         }
         return Promise.reject(new Error(data.message || '未授权，请重新登录'));
@@ -190,15 +214,15 @@ request.interceptors.response.use(
 
     // 处理401未授权错误
     if (response?.status === 401) {
-      // 如果不是跳过认证的请求，尝试刷新Token
-      if (!customConfig?.skipAuth && !isRefreshing) {
-        // Token过期或无效
-        return handleTokenExpired(error);
-      } else {
-        // 跳过认证或正在刷新，直接跳转登录
-        handleUnauthorized();
-        return Promise.reject(new Error('未授权，请重新登录'));
+      // 未跳过认证且尚未重放过：进入Token刷新队列（并发请求由handleTokenExpired内部排队等待）
+      if (customConfig && !customConfig.skipAuth && !customConfig._retry) {
+        return handleTokenExpired(customConfig);
       }
+      // 已重放仍401时清理登录态；skipAuth请求（如/auth/auth/refresh自身）由调用方统一处理
+      if (!customConfig?.skipAuth) {
+        handleUnauthorized();
+      }
+      return Promise.reject(new Error('未授权，请重新登录'));
     }
 
     // 处理其他错误
@@ -209,19 +233,22 @@ request.interceptors.response.use(
 /**
  * 处理Token过期
  *
- * @param error 原始错误
+ * @param originalConfig 触发401的原请求配置
  * @returns Promise
  */
-function handleTokenExpired(error: AxiosError): Promise<any> {
+async function handleTokenExpired(originalConfig: CustomAxiosRequestConfig): Promise<any> {
   // 如果正在刷新Token，将请求加入等待队列
   if (isRefreshing) {
-    return new Promise((resolve) => {
-      requests.push((token: string) => {
-        const originalRequest = error.config;
-        if (originalRequest?.headers) {
-          originalRequest.headers.Authorization = `Bearer ${token}`;
-        }
-        resolve(request(originalRequest!));
+    return new Promise((resolve, reject) => {
+      requests.push({
+        resolve: (token: string) => {
+          originalConfig._retry = true;
+          applyBearerToken(originalConfig, token);
+          resolve(request(originalConfig));
+        },
+        reject: (err: unknown) => {
+          reject(err);
+        },
       });
     });
   }
@@ -231,43 +258,51 @@ function handleTokenExpired(error: AxiosError): Promise<any> {
   // 尝试刷新Token
   const refreshToken = tokenStorage.getRefreshToken();
   if (!refreshToken) {
-    // 没有刷新Token，直接跳转登录
+    const missingTokenError = new Error('未授权，请重新登录');
+    const pending = requests;
+    requests = [];
+    pending.forEach(({ reject }) => reject(missingTokenError));
     handleUnauthorized();
     isRefreshing = false;
-    return Promise.reject(new Error('未授权，请重新登录'));
+    return Promise.reject(missingTokenError);
   }
 
-  // 调用刷新Token接口
-  return request
-    .post<LoginResponse>('/auth/auth/refresh', null, {
-      params: { refreshToken },
-      skipAuth: true, // 刷新时不使用旧Token
-    })
-    .then((newTokenInfo) => {
-      // 保存新Token
-      tokenStorage.saveToken(newTokenInfo);
-      window.dispatchEvent(new CustomEvent('kb-auth-token-refreshed', { detail: newTokenInfo }));
+  let newTokenInfo: LoginResponse;
+  try {
+    // 调用刷新Token接口（通过JSON Body传输RefreshToken，避免URL日志泄露）
+    newTokenInfo = await request.post<any, LoginResponse>(
+      '/auth/auth/refresh',
+      { refreshToken },
+      {
+        skipAuth: true, // 刷新时不使用旧Token
+        skipErrorToast: true,
+      } as CustomAxiosRequestConfig
+    );
 
-      // 执行等待队列中的请求
-      requests.forEach((callback) => callback(newTokenInfo.accessToken));
-      requests = [];
+    // 保存新Token
+    tokenStorage.saveToken(newTokenInfo);
+    isRedirectingToLogin = false;
+    window.dispatchEvent(new CustomEvent('kb-auth-token-refreshed', { detail: newTokenInfo }));
 
-      // 重试当前请求
-      const originalRequest = error.config;
-      if (originalRequest?.headers) {
-        originalRequest.headers.Authorization = `Bearer ${newTokenInfo.accessToken}`;
-      }
-      return request(originalRequest!);
-    })
-    .catch((refreshError) => {
-      // 刷新失败，清除Token并跳转登录
-      tokenStorage.clearToken();
-      handleUnauthorized();
-      return Promise.reject(new Error('Token刷新失败，请重新登录'));
-    })
-    .finally(() => {
-      isRefreshing = false;
-    });
+    // 唤醒并清空等待队列中的请求
+    const pending = requests;
+    requests = [];
+    pending.forEach(({ resolve }) => resolve(newTokenInfo.accessToken));
+  } catch (refreshError) {
+    // 刷新失败，通知排队请求并清空队列，清除Token跳转登录
+    const pending = requests;
+    requests = [];
+    pending.forEach(({ reject }) => reject(refreshError));
+    handleUnauthorized();
+    return Promise.reject(new Error('Token刷新失败，请重新登录'));
+  } finally {
+    isRefreshing = false;
+  }
+
+  // 重试当前请求（置于刷新try/catch之外，避免重放401被误报为刷新失败）
+  originalConfig._retry = true;
+  applyBearerToken(originalConfig, newTokenInfo.accessToken);
+  return request(originalConfig);
 }
 
 let isRedirectingToLogin = false;
