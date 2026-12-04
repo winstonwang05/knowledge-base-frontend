@@ -133,6 +133,7 @@ export const useAuthStore = create<AuthState>()(
             // 若请求期间其他标签页已切换或清除了Token，放弃写回过期响应
             const latestToken = tokenStorage.getAccessToken() || localStorage.getItem('token');
             if (!latestToken || latestToken !== token) {
+              set({ isLoading: false });
               return;
             }
 

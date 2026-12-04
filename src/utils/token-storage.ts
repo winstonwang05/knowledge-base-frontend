@@ -36,6 +36,8 @@ export interface TokenInfo {
   tokenType: string;
   /** 过期时间（秒） */
   expiresIn: number;
+  /** 刷新令牌过期时间（秒） */
+  refreshExpiresIn?: number;
   /** 过期时间戳 */
   expiresAt: number;
 }
@@ -64,6 +66,7 @@ export interface LoginResponse {
   refreshToken: string;
   tokenType: string;
   expiresIn: number;
+  refreshExpiresIn?: number;
   userInfo: UserInfo;
 }
 
@@ -94,7 +97,7 @@ class TokenStorageService {
    * @param loginResponse 登录响应数据
    */
   saveToken(loginResponse: LoginResponse): void {
-    const { accessToken, refreshToken, tokenType, expiresIn, userInfo } = loginResponse;
+    const { accessToken, refreshToken, tokenType, expiresIn, refreshExpiresIn, userInfo } = loginResponse;
 
     // 计算过期时间戳
     const expiresAt = Date.now() + expiresIn * 1000;
@@ -108,14 +111,16 @@ class TokenStorageService {
 
     // 保存到Cookie（主要存储方式）
     // Cookie用于存储Token，前端从Cookie读取后添加到Authorization Header
-    const cookieOptions = {
+    cookieManager.set(TOKEN_KEYS.ACCESS_TOKEN, accessToken, {
       expires: expiresIn / 86400, // 转换为天数
       path: '/',
       sameSite: 'lax' as const,
-    };
-
-    cookieManager.set(TOKEN_KEYS.ACCESS_TOKEN, accessToken, cookieOptions);
-    cookieManager.set(TOKEN_KEYS.REFRESH_TOKEN, refreshToken, cookieOptions);
+    });
+    cookieManager.set(TOKEN_KEYS.REFRESH_TOKEN, refreshToken, {
+      expires: (refreshExpiresIn ?? 604800) / 86400, // 默认7天，不复用accessToken的短TTL
+      path: '/',
+      sameSite: 'lax' as const,
+    });
 
     console.log('✅ Token已保存到Cookie:', accessToken.substring(0, 50) + '...');
   }
@@ -268,13 +273,20 @@ class TokenStorageService {
    * @param newTokenInfo 新的Token信息
    */
   updateToken(newTokenInfo: Partial<TokenInfo>): void {
-    const { accessToken, refreshToken } = newTokenInfo;
+    const { accessToken, refreshToken, expiresIn, refreshExpiresIn } = newTokenInfo;
 
     if (accessToken) {
       localStorage.setItem(TOKEN_KEYS.ACCESS_TOKEN, accessToken);
-      const expiresIn = parseInt(localStorage.getItem(TOKEN_KEYS.EXPIRES_AT) || '0', 10) - Date.now();
+      let accessDays: number;
+      if (expiresIn) {
+        localStorage.setItem(TOKEN_KEYS.EXPIRES_AT, String(Date.now() + expiresIn * 1000));
+        accessDays = expiresIn / 86400;
+      } else {
+        const remainingMs = Math.max(0, parseInt(localStorage.getItem(TOKEN_KEYS.EXPIRES_AT) || '0', 10) - Date.now());
+        accessDays = remainingMs / (1000 * 86400);
+      }
       cookieManager.set(TOKEN_KEYS.ACCESS_TOKEN, accessToken, {
-        expires: expiresIn / 86400,
+        expires: accessDays,
         path: '/',
         sameSite: 'lax',
       });
@@ -282,9 +294,8 @@ class TokenStorageService {
 
     if (refreshToken) {
       localStorage.setItem(TOKEN_KEYS.REFRESH_TOKEN, refreshToken);
-      const expiresIn = parseInt(localStorage.getItem(TOKEN_KEYS.EXPIRES_AT) || '0', 10) - Date.now();
       cookieManager.set(TOKEN_KEYS.REFRESH_TOKEN, refreshToken, {
-        expires: expiresIn / 86400,
+        expires: (refreshExpiresIn ?? 604800) / 86400,
         path: '/',
         sameSite: 'lax',
       });

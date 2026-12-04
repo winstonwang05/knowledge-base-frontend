@@ -55,8 +55,7 @@ export const authService = {
    * @returns Promise<LoginResponse>
    */
   refreshToken: (refreshToken: string): Promise<LoginResponse> => {
-    return http.post<LoginResponse>('/auth/auth/refresh', null, {
-      params: { refreshToken },
+    return http.post<LoginResponse>('/auth/auth/refresh', { refreshToken }, {
       // 刷新Token时使用skipAuth，避免死循环
       skipAuth: true,
     });
