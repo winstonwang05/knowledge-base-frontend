@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Typography, Spin, Result, Button } from 'antd';
+import { App, Typography, Spin, Result, Button, Input, Space } from 'antd';
 import { Link, useSearchParams } from 'react-router-dom';
 import { authService } from '@/services';
 
@@ -15,11 +15,14 @@ const { Text } = Typography;
  * @since 1.0.0
  */
 const ActivateAccountPage: React.FC = () => {
+  const { message: antdMessage } = App.useApp();
   const [searchParams] = useSearchParams();
   const token = searchParams.get('token');
 
   const [status, setStatus] = useState<'loading' | 'success' | 'error'>('loading');
   const [message, setMessage] = useState<string>('');
+  const [resendEmail, setResendEmail] = useState<string>('');
+  const [resending, setResending] = useState<boolean>(false);
 
   useEffect(() => {
     if (!token) {
@@ -68,6 +71,23 @@ const ActivateAccountPage: React.FC = () => {
     );
   }
 
+  const handleResendActivation = async () => {
+    const trimmed = resendEmail.trim();
+    if (!trimmed) {
+      antdMessage.warning('请输入注册邮箱');
+      return;
+    }
+    setResending(true);
+    try {
+      await authService.resendActivation(trimmed);
+      antdMessage.success('激活邮件已重新发送，请查收邮箱');
+    } catch {
+      // 错误提示由 HTTP 拦截器统一处理
+    } finally {
+      setResending(false);
+    }
+  };
+
   if (status === 'error') {
     return (
       <Result
@@ -75,9 +95,27 @@ const ActivateAccountPage: React.FC = () => {
         title="激活失败"
         subTitle={message}
         extra={[
-          <Link to="/login" key="login">
-            <Button type="primary">返回登录</Button>
-          </Link>,
+          <div key="resend" style={{ marginBottom: 16 }}>
+            <Space.Compact style={{ width: '100%', maxWidth: 360 }}>
+              <Input
+                placeholder="输入注册邮箱重新发送激活邮件"
+                value={resendEmail}
+                onChange={(e) => setResendEmail(e.target.value)}
+                onPressEnter={handleResendActivation}
+              />
+              <Button loading={resending} onClick={handleResendActivation}>
+                重发激活邮件
+              </Button>
+            </Space.Compact>
+          </div>,
+          <Space key="actions">
+            <Link to="/login?tab=register">
+              <Button type="primary">前往重新注册</Button>
+            </Link>
+            <Link to="/login">
+              <Button>返回登录</Button>
+            </Link>
+          </Space>,
         ]}
       />
     );
