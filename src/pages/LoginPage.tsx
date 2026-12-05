@@ -1,8 +1,8 @@
 import React from 'react';
-import { Form, Input, Button, Typography, Tabs, Spin, Select } from 'antd';
+import { Form, Input, Button, Typography, Tabs, Spin, Select, Modal } from 'antd';
 import { App } from 'antd';
 import { UserOutlined, LockOutlined, MailOutlined, IdcardOutlined, TeamOutlined } from '@ant-design/icons';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { useAuthStore } from '@/stores';
 import { foundationService, authService, teamService } from '@/services';
 import type { RegisterResponse } from '@/types';
@@ -97,6 +97,7 @@ function getPasswordRules(config: SecurityConfig): any[] {
 export const LoginPage: React.FC = () => {
   const { message } = App.useApp();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const { login } = useAuthStore();
   const [loading, setLoading] = React.useState(false);
   const [allowRegistration, setAllowRegistration] = React.useState<boolean | null>(null);
@@ -105,6 +106,9 @@ export const LoginPage: React.FC = () => {
   const [activeTab, setActiveTab] = React.useState('login');
   const [teams, setTeams] = React.useState<any[]>([]);
   const [teamsFetched, setTeamsFetched] = React.useState(false);
+  const [resendModalOpen, setResendModalOpen] = React.useState(false);
+  const [resendEmail, setResendEmail] = React.useState('');
+  const [resendLoading, setResendLoading] = React.useState(false);
 
   // 读取系统配置中的"允许注册"开关和安全配置
   React.useEffect(() => {
@@ -133,7 +137,7 @@ export const LoginPage: React.FC = () => {
     return () => { cancelled = true; };
   }, []);
 
-  const handleTabChange = (key: string) => {
+  const handleTabChange = React.useCallback((key: string) => {
     setActiveTab(key);
     if (key === 'register') {
       registerForm.resetFields();
@@ -144,6 +148,32 @@ export const LoginPage: React.FC = () => {
           console.error('获取团队空间列表失败:', err);
         });
       }
+    }
+  }, [registerForm, teamsFetched]);
+
+  // 支持从激活失败页通过 ?tab=register 直接打开注册Tab
+  React.useEffect(() => {
+    if (allowRegistration && searchParams.get('tab') === 'register') {
+      handleTabChange('register');
+    }
+  }, [allowRegistration, searchParams, handleTabChange]);
+
+  const handleResendActivation = async () => {
+    const trimmed = resendEmail.trim();
+    if (!trimmed) {
+      message.warning('请输入注册邮箱');
+      return;
+    }
+    setResendLoading(true);
+    try {
+      await authService.resendActivation(trimmed);
+      message.success('激活邮件已重新发送，请查收邮箱');
+      setResendModalOpen(false);
+      setResendEmail('');
+    } catch {
+      // Error already handled by HTTP interceptor
+    } finally {
+      setResendLoading(false);
     }
   };
 
@@ -252,6 +282,16 @@ export const LoginPage: React.FC = () => {
           <div style={{ textAlign: 'center' }}>
             <Text type="secondary" style={{ fontSize: 12 }}>
               忘记密码？ <Link to="/forgot-password">找回密码</Link>
+              <span style={{ margin: '0 8px' }}>|</span>
+              <a
+                onClick={(e) => {
+                  e.preventDefault();
+                  setResendModalOpen(true);
+                }}
+                href="#resend-activation"
+              >
+                没收到激活邮件？
+              </a>
             </Text>
           </div>
         </Form>
@@ -401,6 +441,23 @@ export const LoginPage: React.FC = () => {
         centered
         items={tabItems}
       />
+      <Modal
+        title="重新发送激活邮件"
+        open={resendModalOpen}
+        onOk={handleResendActivation}
+        onCancel={() => setResendModalOpen(false)}
+        confirmLoading={resendLoading}
+        okText="发送激活邮件"
+        cancelText="取消"
+      >
+        <Input
+          prefix={<MailOutlined />}
+          placeholder="请输入注册时使用的邮箱"
+          value={resendEmail}
+          onChange={(e) => setResendEmail(e.target.value)}
+          onPressEnter={handleResendActivation}
+        />
+      </Modal>
     </div>
   );
 };

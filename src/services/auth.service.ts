@@ -122,6 +122,16 @@ export const authService = {
   },
 
   /**
+   * 重新发送账户激活邮件
+   *
+   * @param email 注册邮箱
+   * @returns Promise<void>
+   */
+  resendActivation: (email: string): Promise<void> => {
+    return http.post<void>('/auth/auth/resend-activation', { email }, { skipAuth: true });
+  },
+
+  /**
    * 找回密码 - 发送验证码
    *
    * @param email 邮箱
