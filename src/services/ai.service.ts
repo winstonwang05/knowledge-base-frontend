@@ -19,75 +19,47 @@ import { tokenStorage } from '@/utils/token-storage';
  */
 
 function createBatchedCallback(
-
   onMessage: (chunk: string) => void,
-
   flushInterval: number = 80,
-
-): { addToken: (token: string) => void; flush: () => void } {
-
+): { addToken: (token: string) => void; flush: () => void; cancel: () => void } {
   let buffer: string[] = [];
-
   let timer: ReturnType<typeof setInterval> | null = null;
 
-
-
   const startTimer = () => {
-
     if (timer) return;
-
     timer = setInterval(() => {
-
       if (buffer.length > 0) {
-
         const batch = buffer.join('');
-
         buffer = [];
-
         onMessage(batch);
-
       }
-
     }, flushInterval);
-
   };
-
-
 
   return {
-
     addToken: (token: string) => {
-
       buffer.push(token);
-
       startTimer();
-
     },
-
     flush: () => {
-
       if (timer) {
-
         clearInterval(timer);
-
         timer = null;
-
       }
-
       if (buffer.length > 0) {
-
         const batch = buffer.join('');
-
         buffer = [];
-
         onMessage(batch);
-
       }
-
     },
-
+    cancel: () => {
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+      buffer = [];
+    },
   };
-
 }
 
 
@@ -174,212 +146,178 @@ export const aiService = {
 
 
 
-  // 流式问答（带 token 批处理，减少页面刷新频率）
-
+  // 流式问答（带 token 批处理与中断支持）
   askStream: (
-
     data: AIRequest,
-
     onMessage: (message: string) => void,
-
-    onDone?: (result: { conversationId: number | string; messageId: number | string; content: string; tokens: number }) => void,
-
+    onDone?: (result: {
+      conversationId: number | string;
+      messageId: number | string;
+      content: string;
+      tokens: number;
+      citations?: any;
+      graphContext?: any;
+      fromKnowledgeBase?: boolean;
+      title?: string;
+    }) => void,
     onError?: (error: string) => void,
-
+    options?: {
+      signal?: AbortSignal;
+      onMeta?: (meta: { conversationId: number | string }) => void;
+    },
   ) => {
+    const signal = options?.signal;
+    if (signal?.aborted) {
+      return Promise.resolve();
+    }
+
+    let aborted = false;
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
 
     // 创建批处理回调：每 80ms 批量输出一次，避免逐 token 刷新导致页面跳动
+    const { addToken, flush, cancel } = createBatchedCallback((batch) => {
+      if (!aborted) {
+        onMessage(batch);
+      }
+    }, 80);
 
-    const { addToken, flush } = createBatchedCallback(onMessage, 80);
+    const handleAbort = () => {
+      if (aborted) return;
+      // 标记 aborted 前先同步刷出缓冲区中尚未触发定时器的 token
+      flush();
+      aborted = true;
+      cancel();
+      reader?.cancel().catch(() => {});
+    };
 
-
+    signal?.addEventListener('abort', handleAbort, { once: true });
 
     return fetch(`${import.meta.env.VITE_API_BASE_URL}/ai/chat/stream`, {
-
       method: 'POST',
-
+      signal,
       headers: {
-
         'Content-Type': 'application/json',
-
         'Authorization': tokenStorage.getAuthorizationHeader(),
-
       },
-
       body: JSON.stringify({
-
         content: data.question,
-
         conversationId: data.conversationId,
-
         model: data.model,
-
         enableRag: data.context?.knowledgeBase === true,
-
         enableKag: data.context?.enableKag === true,
-
       }),
-
-    }).then(async (response) => {
-
-      if (!response.ok) {
-
-        throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-
-      }
-
-      const reader = response.body?.getReader();
-
-      const decoder = new TextDecoder();
-
-
-
-      if (!reader) {
-
-        throw new Error('无法读取响应流');
-
-      }
-
-
-
-      let buffer = '';
-
-      let currentEvent = '';
-
-      let messageLines: string[] = [];  // 累积 message 事件的多行 data
-
-
-
-      while (true) {
-
-        const { done, value } = await reader.read();
-
-        if (done) break;
-
-
-
-        buffer += decoder.decode(value, { stream: true });
-
-        const lines = buffer.split('\n');
-
-        // 保留最后一个不完整的行在缓冲区中
-
-        buffer = lines.pop() || '';
-
-
-
-        for (const line of lines) {
-
-          // 解析 event: 行
-
-          if (line.startsWith('event:')) {
-
-            // 事件切换前，先发送累积的 message 数据
-
-            if (messageLines.length > 0) {
-
-              addToken(messageLines.join('\n'));
-
-              messageLines = [];
-
-            }
-
-            currentEvent = line.slice(6).trim();
-
-            continue;
-
-          }
-
-
-
-          // 解析 data: 行（去除 'data:' 前缀，保留一个可选的前导空格）
-
-          if (line.startsWith('data:')) {
-
-            const data = line.startsWith('data: ') ? line.slice(6) : line.slice(5);
-
-
-
-            if (currentEvent === 'error') {
-
-              flush(); // 错误前先刷出已累积的内容
-
-              onError?.(data);
-
-              continue;
-
-            }
-
-
-
-            if (currentEvent === 'done') {
-
-              flush(); // 完成后先刷出最后一批内容
-
-              try {
-
-                const parsed = JSON.parse(data);
-
-                onDone?.(parsed);
-
-              } catch {
-
-                // done 事件数据非 JSON，忽略
-
-              }
-
-              continue;
-
-            }
-
-
-
-            // message 事件（或无事件类型）：累积 data 行，保留空行
-
-            messageLines.push(data);
-
-            continue;
-
-          }
-
-
-
-          // 空行 = SSE 事件边界，发送累积的 message 数据
-
-          if (line === '') {
-
-            if (messageLines.length > 0) {
-
-              addToken(messageLines.join('\n'));
-
-              messageLines = [];
-
-            }
-
-            currentEvent = '';
-
-          }
-
+    })
+      .then(async (response) => {
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}: ${response.statusText}`);
         }
 
-      }
+        reader = response.body?.getReader();
+        const decoder = new TextDecoder();
 
+        if (!reader) {
+          throw new Error('无法读取响应流');
+        }
 
+        let buffer = '';
+        let currentEvent = '';
+        let messageLines: string[] = []; // 累积 message 事件的多行 data
 
-      // 流结束时发送残留的 message 数据
+        while (!aborted) {
+          const { done, value } = await reader.read();
+          if (done || aborted) break;
 
-      if (messageLines.length > 0) {
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          // 保留最后一个不完整的行在缓冲区中
+          buffer = lines.pop() || '';
 
-        addToken(messageLines.join('\n'));
+          for (const line of lines) {
+            if (aborted) break;
 
-      }
+            // 解析 event: 行
+            if (line.startsWith('event:')) {
+              // 事件切换前，先发送累积的 message 数据
+              if (messageLines.length > 0) {
+                addToken(messageLines.join('\n'));
+                messageLines = [];
+              }
+              currentEvent = line.slice(6).trim();
+              continue;
+            }
 
-      // 确保最后一批被刷出
+            // 解析 data: 行（去除 'data:' 前缀，保留一个可选的前导空格）
+            if (line.startsWith('data:')) {
+              const payload = line.startsWith('data: ') ? line.slice(6) : line.slice(5);
 
-      flush();
+              if (currentEvent === 'meta') {
+                try {
+                  const parsed = JSON.parse(payload);
+                  if (!aborted) {
+                    options?.onMeta?.(parsed);
+                  }
+                } catch {
+                  // meta 事件数据非 JSON，忽略
+                }
+                continue;
+              }
 
-    });
+              if (currentEvent === 'error') {
+                flush(); // 错误前先刷出已累积的内容
+                if (!aborted) {
+                  onError?.(payload);
+                }
+                continue;
+              }
 
+              if (currentEvent === 'done') {
+                flush(); // 完成后先刷出最后一批内容
+                if (!aborted) {
+                  try {
+                    const parsed = JSON.parse(payload);
+                    onDone?.(parsed);
+                  } catch {
+                    // done 事件数据非 JSON，忽略
+                  }
+                }
+                continue;
+              }
+
+              // message 事件（或无事件类型）：累积 data 行，保留空行
+              messageLines.push(payload);
+              continue;
+            }
+
+            // 空行 = SSE 事件边界，发送累积的 message 数据
+            if (line === '') {
+              if (messageLines.length > 0) {
+                addToken(messageLines.join('\n'));
+                messageLines = [];
+              }
+              currentEvent = '';
+            }
+          }
+        }
+
+        if (!aborted) {
+          // 流结束时发送残留的 message 数据
+          if (messageLines.length > 0) {
+            addToken(messageLines.join('\n'));
+          }
+          // 确保最后一批被刷出
+          flush();
+        }
+      })
+      .catch((err) => {
+        if (aborted || (err instanceof Error && err.name === 'AbortError')) {
+          return;
+        }
+        throw err;
+      })
+      .finally(() => {
+        cancel();
+        signal?.removeEventListener('abort', handleAbort);
+      });
   },
 
 

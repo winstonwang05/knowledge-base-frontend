@@ -164,6 +164,7 @@ export interface AIMessage {
   citations?: Citation[];
   fromKnowledgeBase?: boolean;
   graphContext?: GraphContext;
+  stopped?: boolean;
 }
 
 /** KAG知识图谱上下文 */

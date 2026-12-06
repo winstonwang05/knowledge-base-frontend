@@ -469,16 +469,19 @@ const markdownComponents: Components = {
 
 interface ChatInputProps {
   onSend: (content: string) => void;
+  onStop: () => void;
   isLoading: boolean;
   isTyping: boolean;
+  isStreaming: boolean;
 }
 
 export interface ChatInputHandle {
   submitWithText: (text: string) => void;
 }
 
-const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({ onSend, isLoading, isTyping }, ref) => {
+const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({ onSend, onStop, isLoading, isTyping, isStreaming }, ref) => {
   const [inputValue, setInputValue] = useState('');
+  const isGenerating = isStreaming || isLoading || isTyping;
 
   useImperativeHandle(ref, () => ({
     submitWithText: (text: string) => {
@@ -487,20 +490,21 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({ onSend, isLoadi
   }));
 
   const handleSend = useCallback(() => {
-    if (!inputValue.trim()) return;
+    if (!inputValue.trim() || isGenerating) return;
     onSend(inputValue.trim());
     setInputValue('');
-  }, [inputValue, onSend]);
+  }, [inputValue, isGenerating, onSend]);
 
   const handleKeyPress = useCallback((e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
+      if (isGenerating) return;
       if (inputValue.trim()) {
         onSend(inputValue.trim());
         setInputValue('');
       }
     }
-  }, [inputValue, onSend]);
+  }, [inputValue, isGenerating, onSend]);
 
   return (
     <div
@@ -563,29 +567,64 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({ onSend, isLoadi
             }}
           />
         </div>
-        <Button
-          type="primary"
-          icon={<SendOutlined />}
-          onClick={handleSend}
-          disabled={!inputValue.trim() || isLoading || isTyping}
-          style={{
-            height: 40,
-            width: 40,
-            borderRadius: 12,
-            background: inputValue.trim()
-              ? `linear-gradient(135deg, ${COLORS.sendBtnStart}, ${COLORS.sendBtnEnd})`
-              : '#e5e7eb',
-            border: 'none',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            boxShadow: inputValue.trim()
-              ? `0 3px 12px rgba(99, 102, 241, 0.35)`
-              : 'none',
-            transition: 'all 0.2s ease',
-            flexShrink: 0,
-          }}
-        />
+        {isGenerating ? (
+          <Tooltip title="停止生成">
+            <Button
+              type="primary"
+              aria-label="停止生成"
+              onClick={onStop}
+              style={{
+                height: 40,
+                width: 40,
+                borderRadius: 12,
+                background: '#ef4444',
+                border: 'none',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                boxShadow: '0 3px 12px rgba(239, 68, 68, 0.3)',
+                transition: 'all 0.2s ease',
+                flexShrink: 0,
+              }}
+              icon={
+                <span
+                  style={{
+                    width: 12,
+                    height: 12,
+                    borderRadius: 2,
+                    background: '#fff',
+                    display: 'inline-block',
+                  }}
+                />
+              }
+            />
+          </Tooltip>
+        ) : (
+          <Button
+            type="primary"
+            aria-label="发送"
+            icon={<SendOutlined />}
+            onClick={handleSend}
+            disabled={!inputValue.trim()}
+            style={{
+              height: 40,
+              width: 40,
+              borderRadius: 12,
+              background: inputValue.trim()
+                ? `linear-gradient(135deg, ${COLORS.sendBtnStart}, ${COLORS.sendBtnEnd})`
+                : '#e5e7eb',
+              border: 'none',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              boxShadow: inputValue.trim()
+                ? `0 3px 12px rgba(99, 102, 241, 0.35)`
+                : 'none',
+              transition: 'all 0.2s ease',
+              flexShrink: 0,
+            }}
+          />
+        )}
       </div>
       <div
         style={{
@@ -691,6 +730,7 @@ interface AIMessageBubbleProps {
   content: string;
   messageId: string;
   timestamp?: string;
+  stopped?: boolean;
   feedback: 'like' | 'dislike' | undefined;
   showReferences: boolean;
   suggestedQuestions?: string[];
@@ -705,6 +745,7 @@ const AIMessageBubble: React.FC<AIMessageBubbleProps> = React.memo(({
   content,
   messageId,
   timestamp,
+  stopped,
   feedback,
   showReferences,
   suggestedQuestions,
@@ -715,6 +756,7 @@ const AIMessageBubble: React.FC<AIMessageBubbleProps> = React.memo(({
   onQuickQuestion,
 }) => {
   const { message } = App.useApp();
+  const isTemporaryStopped = messageId.startsWith('stopped-');
   return (
     <div
       style={{
@@ -776,6 +818,20 @@ const AIMessageBubble: React.FC<AIMessageBubbleProps> = React.memo(({
               {timestamp}
             </Text>
           )}
+          {stopped && (
+            <Tag
+              style={{
+                fontSize: 11,
+                borderRadius: 4,
+                margin: 0,
+                color: '#6b7280',
+                background: '#f3f4f6',
+                border: 'none',
+              }}
+            >
+              已停止生成
+            </Tag>
+          )}
           <Tooltip title="复制">
             <Button
               type="text"
@@ -788,30 +844,34 @@ const AIMessageBubble: React.FC<AIMessageBubbleProps> = React.memo(({
               }}
             />
           </Tooltip>
-          <Tooltip title={feedback === 'like' ? '取消点赞' : '有帮助'}>
-            <Button
-              type="text"
-              size="small"
-              icon={<LikeOutlined />}
-              style={{
-                color: feedback === 'like' ? COLORS.actionActiveColor : COLORS.actionColor,
-                fontSize: 13,
-              }}
-              onClick={() => onFeedback(messageId, 'like')}
-            />
-          </Tooltip>
-          <Tooltip title={feedback === 'dislike' ? '取消踩' : '无帮助'}>
-            <Button
-              type="text"
-              size="small"
-              icon={<DislikeOutlined />}
-              style={{
-                color: feedback === 'dislike' ? '#ef4444' : COLORS.actionColor,
-                fontSize: 13,
-              }}
-              onClick={() => onFeedback(messageId, 'dislike')}
-            />
-          </Tooltip>
+          {!isTemporaryStopped && (
+            <>
+              <Tooltip title={feedback === 'like' ? '取消点赞' : '有帮助'}>
+                <Button
+                  type="text"
+                  size="small"
+                  icon={<LikeOutlined />}
+                  style={{
+                    color: feedback === 'like' ? COLORS.actionActiveColor : COLORS.actionColor,
+                    fontSize: 13,
+                  }}
+                  onClick={() => onFeedback(messageId, 'like')}
+                />
+              </Tooltip>
+              <Tooltip title={feedback === 'dislike' ? '取消踩' : '无帮助'}>
+                <Button
+                  type="text"
+                  size="small"
+                  icon={<DislikeOutlined />}
+                  style={{
+                    color: feedback === 'dislike' ? '#ef4444' : COLORS.actionColor,
+                    fontSize: 13,
+                  }}
+                  onClick={() => onFeedback(messageId, 'dislike')}
+                />
+              </Tooltip>
+            </>
+          )}
           <Tooltip title="知识引用">
             <Button
               type="text"
@@ -1004,6 +1064,7 @@ export const AIAssistantPage: React.FC = () => {
     deleteConversation,
     setCurrentConversation,
     sendMessage,
+    stopGeneration,
     fetchModels,
     setSelectedModel,
     toggleRag,
@@ -1037,6 +1098,9 @@ export const AIAssistantPage: React.FC = () => {
     init();
     fetchQuickQuestions();
     fetchModels();
+    return () => {
+      useAIStore.getState().stopGeneration();
+    };
   }, []);
 
   // 当前对话变化时，滚动侧边栏到激活项
@@ -1090,6 +1154,11 @@ export const AIAssistantPage: React.FC = () => {
       setIsTyping(false);
     }
   }, [sendMessage, currentConversation?.id]);
+
+  const handleStop = useCallback(() => {
+    stopGeneration();
+    setIsTyping(false);
+  }, [stopGeneration]);
 
   const handleQuickQuestion = useCallback((question: string) => {
     chatInputRef.current?.submitWithText(question);
@@ -1569,6 +1638,7 @@ export const AIAssistantPage: React.FC = () => {
                         content={message.content}
                         messageId={messageId}
                         timestamp={formatTime(ts)}
+                        stopped={message.stopped}
                         feedback={messageFeedbacks[messageId]}
                         showReferences={showReferences[messageId] || false}
                         suggestedQuestions={(message as any).suggestedQuestions}
@@ -1743,8 +1813,10 @@ export const AIAssistantPage: React.FC = () => {
           <ChatInput
             ref={chatInputRef}
             onSend={handleSend}
+            onStop={handleStop}
             isLoading={isLoading}
             isTyping={isTyping}
+            isStreaming={isStreaming}
           />
         </div>
       </div>
