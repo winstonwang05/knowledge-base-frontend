@@ -20,6 +20,7 @@ interface AIState {
   setCurrentConversation: (conversation: AIConversation | null) => void;
   loadConversationMessages: (conversationId: string) => Promise<void>;
   sendMessage: (message: string, _conversationId?: string) => Promise<void>;
+  stopGeneration: () => void;
   clearConversation: (id: string) => Promise<void>;
   fetchModels: () => Promise<void>;
   setSelectedModel: (model: string) => void;
@@ -27,6 +28,11 @@ interface AIState {
   toggleKag: (enabled: boolean) => void;
   reset: () => void;
 }
+
+// 模块级流控制状态，避免将 AbortController 放入 Zustand 响应式状态
+let currentAbortController: AbortController | null = null;
+let currentStreamSeq = 0;
+let activeStreamMeta: { seq: number; targetConvId: string } | null = null;
 
 export const useAIStore = create<AIState>((set, get) => ({
   conversations: [],
@@ -63,6 +69,9 @@ export const useAIStore = create<AIState>((set, get) => ({
   },
 
   createConversation: async (title: string) => {
+    if (currentAbortController) {
+      get().stopGeneration();
+    }
     const conversation = await aiService.createConversation(title);
     set((state) => ({
       conversations: [conversation, ...state.conversations],
@@ -72,6 +81,9 @@ export const useAIStore = create<AIState>((set, get) => ({
   },
 
   deleteConversation: async (id: string) => {
+    if (currentAbortController && String(get().currentConversation?.id ?? '') === String(id)) {
+      get().stopGeneration();
+    }
     await aiService.deleteConversation(id);
     set((state) => ({
       conversations: state.conversations.filter((c) => String(c.id) !== String(id)),
@@ -81,6 +93,12 @@ export const useAIStore = create<AIState>((set, get) => ({
   },
 
   setCurrentConversation: (conversation: AIConversation | null) => {
+    if (
+      currentAbortController &&
+      String(conversation?.id ?? '') !== String(get().currentConversation?.id ?? '')
+    ) {
+      get().stopGeneration();
+    }
     set({ currentConversation: conversation });
     // 如果会话没有加载过消息（从侧边栏点击），自动加载历史消息
     if (conversation && conversation.id && (!conversation.messages || conversation.messages.length === 0)) {
@@ -123,7 +141,76 @@ export const useAIStore = create<AIState>((set, get) => ({
     }
   },
 
+  stopGeneration: () => {
+    if (!currentAbortController) {
+      const { isLoading, isStreaming, currentResponse } = get();
+      if (isLoading || isStreaming || currentResponse) {
+        set({ isLoading: false, isStreaming: false, currentResponse: '' });
+      }
+      return;
+    }
+
+    const controller = currentAbortController;
+    currentAbortController = null;
+    const stoppedSeq = currentStreamSeq;
+
+    // 先触发 abort（此时 currentStreamSeq 仍等于 stoppedSeq，使 askStream 同步刷出的最后一批 token 能写入 currentResponse）
+    controller.abort();
+    // 再递增序列号，屏蔽后续任何异步残留回调
+    currentStreamSeq += 1;
+
+    const state = get();
+    const partialContent = state.currentResponse;
+    const conv = state.currentConversation;
+    const meta = activeStreamMeta && activeStreamMeta.seq === stoppedSeq ? activeStreamMeta : null;
+    activeStreamMeta = null;
+
+    if (!conv) {
+      set({ isLoading: false, isStreaming: false, currentResponse: '' });
+      return;
+    }
+
+    const finalConversationId = meta?.targetConvId || (conv.id ? String(conv.id) : '');
+    const nextMessages = [...(conv.messages || [])];
+    if (partialContent.trim()) {
+      nextMessages.push({
+        id: `stopped-${Date.now()}`,
+        role: 'assistant',
+        content: partialContent,
+        timestamp: new Date().toISOString(),
+        stopped: true,
+      });
+    }
+
+    const updatedConv: AIConversation = {
+      ...conv,
+      id: finalConversationId || conv.id,
+      messages: nextMessages,
+      updatedAt: new Date().toISOString(),
+    };
+
+    let conversations = state.conversations;
+    if (finalConversationId) {
+      const exists = conversations.some((c) => String(c.id) === finalConversationId);
+      conversations = exists
+        ? conversations.map((c) => (String(c.id) === finalConversationId ? updatedConv : c))
+        : [updatedConv, ...conversations];
+    }
+
+    set({
+      currentConversation: updatedConv,
+      conversations,
+      isLoading: false,
+      isStreaming: false,
+      currentResponse: '',
+    });
+  },
+
   sendMessage: async (message: string, _conversationId?: string) => {
+    if (currentAbortController) {
+      get().stopGeneration();
+    }
+
     const { selectedModel, ragEnabled, kagEnabled } = get();
     set({ isLoading: true, isStreaming: true, currentResponse: '' });
 
@@ -137,7 +224,7 @@ export const useAIStore = create<AIState>((set, get) => ({
     // 更新当前对话或创建本地占位（不调 API——后端 chatStream 会自动创建）
     let currentConv = get().currentConversation;
     if (!currentConv) {
-      // 创建本地占位对话，id 暂空，等后端 done 事件返回真实 ID
+      // 创建本地占位对话，id 暂空，等后端 meta / done 事件返回真实 ID
       currentConv = {
         id: '',
         title: message.slice(0, 30),
@@ -162,17 +249,23 @@ export const useAIStore = create<AIState>((set, get) => ({
       set({ currentConversation: currentConv });
     }
 
-    try {
-      // 仅当已有后端真实 ID 时才传递，占位空串不传（让后端自行创建）
-      const realId = currentConv.id && String(currentConv.id) !== '' ? String(currentConv.id) : undefined;
+    const streamSeq = ++currentStreamSeq;
+    const abortController = new AbortController();
+    currentAbortController = abortController;
 
-      // 用于在 done 回调中捕获后端返回的 conversationId
+    // 仅当已有后端真实 ID 时才传递，占位空串不传（让后端自行创建）
+    const realId = currentConv.id && String(currentConv.id) !== '' ? String(currentConv.id) : undefined;
+    activeStreamMeta = { seq: streamSeq, targetConvId: realId || '' };
+
+    try {
+      // 用于在 meta / done 回调中捕获后端返回的 conversationId 等信息
       let resolvedConversationId: string | undefined = realId;
       let resolvedMessageId: string | undefined;
       let resolvedGraphContext: any = undefined;
       let resolvedCitations: any = undefined;
+      let resolvedFromKnowledgeBase: boolean | undefined;
 
-      // 使用流式API，传递选中的模型
+      // 使用流式API，传递选中的模型及中断信号
       await aiService.askStream(
         {
           question: message,
@@ -185,22 +278,58 @@ export const useAIStore = create<AIState>((set, get) => ({
         },
         // onMessage: 流式文本
         (chunk: string) => {
+          if (streamSeq !== currentStreamSeq) return;
           set((state) => ({
             currentResponse: state.currentResponse + chunk,
           }));
         },
         // onDone: 流式完成，后端返回 ChatResponseVO
         (result) => {
+          if (streamSeq !== currentStreamSeq) return;
           resolvedConversationId = String(result.conversationId);
           resolvedMessageId = String(result.messageId);
           resolvedGraphContext = (result as any).graphContext;
           resolvedCitations = (result as any).citations;
+          resolvedFromKnowledgeBase = (result as any).fromKnowledgeBase;
         },
         // onError: 流式错误
         (errorMsg: string) => {
+          if (streamSeq !== currentStreamSeq) return;
           throw new Error(errorMsg);
+        },
+        {
+          signal: abortController.signal,
+          onMeta: (meta) => {
+            if (streamSeq !== currentStreamSeq || !meta?.conversationId) return;
+            const metaConvId = String(meta.conversationId);
+            resolvedConversationId = metaConvId;
+            if (activeStreamMeta && activeStreamMeta.seq === streamSeq) {
+              activeStreamMeta.targetConvId = metaConvId;
+            }
+            set((state) => {
+              const conv = state.currentConversation;
+              if (!conv) return {};
+              const updatedConv = !conv.id ? { ...conv, id: metaConvId } : conv;
+              const exists = state.conversations.some((c) => String(c.id) === metaConvId);
+              const conversations = exists
+                ? state.conversations
+                : [updatedConv, ...state.conversations];
+              return {
+                currentConversation: updatedConv,
+                conversations,
+              };
+            });
+          },
         }
       );
+
+      // 若在等待期间已被 stopGeneration() 接管并递增了 streamSeq，则直接退出
+      if (streamSeq !== currentStreamSeq) {
+        return;
+      }
+
+      currentAbortController = null;
+      activeStreamMeta = null;
 
       // 后端 done 事件返回的 conversationId 是权威 ID
       const finalConversationId = resolvedConversationId || (realId || '');
@@ -212,6 +341,7 @@ export const useAIStore = create<AIState>((set, get) => ({
         content: finalContent,
         timestamp: new Date().toISOString(),
         citations: resolvedCitations,
+        fromKnowledgeBase: resolvedFromKnowledgeBase,
         graphContext: resolvedGraphContext,
       };
 
@@ -231,9 +361,11 @@ export const useAIStore = create<AIState>((set, get) => ({
           updatedAt: new Date().toISOString(),
         };
         // 如果是新对话（之前没有后端ID），同步加入侧边栏列表
-        const isNewConversation = !realId && finalConversationId;
-        const conversations = isNewConversation
-          ? [updatedConv, ...state.conversations.filter((c) => String(c.id) !== finalConversationId)]
+        const hasConv = finalConversationId
+          ? state.conversations.some((c) => String(c.id) === finalConversationId)
+          : true;
+        const conversations = !hasConv && finalConversationId
+          ? [updatedConv, ...state.conversations]
           : state.conversations.map((c) => (String(c.id) === finalConversationId ? updatedConv : c));
         return {
           currentConversation: updatedConv,
@@ -244,6 +376,11 @@ export const useAIStore = create<AIState>((set, get) => ({
         };
       });
     } catch (error) {
+      if (streamSeq !== currentStreamSeq || (error instanceof Error && error.name === 'AbortError')) {
+        return;
+      }
+      currentAbortController = null;
+      activeStreamMeta = null;
       set({
         isLoading: false,
         isStreaming: false,
@@ -300,9 +437,14 @@ export const useAIStore = create<AIState>((set, get) => ({
   },
 
   reset: () => {
+    if (currentAbortController) {
+      get().stopGeneration();
+    }
     set({
       conversations: [],
       currentConversation: null,
+      isLoading: false,
+      isStreaming: false,
       currentResponse: '',
       availableModels: [],
     });
