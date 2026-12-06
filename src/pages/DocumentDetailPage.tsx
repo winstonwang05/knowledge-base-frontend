@@ -433,6 +433,7 @@ export const DocumentDetailPage: React.FC = () => {
           content: currentDoc.content,
           title: currentDoc.title,
           length: 200,
+          signal: controller.signal,
         },
         (chunk) => {
           setStreamedSummary((prev) => prev + chunk);
@@ -469,8 +470,12 @@ export const DocumentDetailPage: React.FC = () => {
           summaryAbortRef.current = null;
         },
       );
-    } catch {
-      setSummaryError('网络异常，请检查连接后重试');
+    } catch (err) {
+      if ((err as any)?.name === 'AbortError') {
+        setStreamedSummary('');
+      } else {
+        setSummaryError('网络异常，请检查连接后重试');
+      }
       setIsSummarizing(false);
       isSummarizingRef.current = false;
       summaryAbortRef.current = null;

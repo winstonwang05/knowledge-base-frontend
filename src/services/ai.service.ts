@@ -654,7 +654,7 @@ export const aiService = {
 
   generateDocSummaryStream: (
 
-    params: { content: string; title?: string; length?: number },
+    params: { content: string; title?: string; length?: number; signal?: AbortSignal },
 
     onChunk: (chunk: string) => void,
 
@@ -669,6 +669,8 @@ export const aiService = {
     return fetch(`${apiBase}/ai/document/summary/stream`, {
 
       method: 'POST',
+
+      signal: params.signal,
 
       headers: {
 
