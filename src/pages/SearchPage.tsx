@@ -239,10 +239,21 @@ const SearchPage: React.FC = () => {
     return '#ef4444';
   };
 
+  const escapeHtml = (str: string): string =>
+    str
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+
   const highlightKeyword = (text: string): string => {
-    if (!text || !query) return text;
-    const regex = new RegExp(`(${query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi');
-    return text.replace(regex, '<mark>$1</mark>');
+    if (!text) return '';
+    const safeText = escapeHtml(text);
+    if (!query) return safeText;
+    const safeQuery = escapeHtml(query);
+    const regex = new RegExp(`(${safeQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi');
+    return safeText.replace(regex, '<mark>$1</mark>');
   };
 
   const hotTerms = hotSearches.length > 0
@@ -363,7 +374,9 @@ const SearchPage: React.FC = () => {
                     key={result.id}
                     className="search-result"
                     onClick={() => {
-                      window.open(`/documents/${result.id}`, '_blank');
+                      if (result.id) {
+                        window.open(`/documents/${result.id}`, '_blank');
+                      }
                     }}
                   >
                     <div className="result-header">
@@ -394,9 +407,7 @@ const SearchPage: React.FC = () => {
                           <div
                             className="result-excerpt"
                             dangerouslySetInnerHTML={{
-                              __html: result.summary.includes('<em>')
-                                ? result.summary
-                                : highlightKeyword(result.summary)
+                              __html: result.summary,
                             }}
                           />
                         )}
@@ -450,10 +461,7 @@ const SearchPage: React.FC = () => {
                                 <div
                                   className="chunk-content"
                                   dangerouslySetInnerHTML={{
-                                    __html: (() => {
-                                      const text = chunk.content.length > 300 ? chunk.content.slice(0, 300) + '...' : chunk.content;
-                                      return text.includes('<em>') ? text : highlightKeyword(text);
-                                    })()
+                                    __html: chunk.content,
                                   }}
                                 />
                               </div>
