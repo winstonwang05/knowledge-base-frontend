@@ -21,7 +21,7 @@ export interface SearchSuggestVO {
 export interface SearchHistoryVO {
   id: EntityId;
   keyword: string;
-  count: number;
+  searchCount: number;
   createdAt?: string;
 }
 
