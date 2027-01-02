@@ -6,7 +6,6 @@ import {
   LockOutlined,
   EyeOutlined,
   FileTextOutlined,
-  ShareAltOutlined,
   WarningOutlined,
   UserOutlined,
   CalendarOutlined,
@@ -22,6 +21,7 @@ import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
 import 'dayjs/locale/zh-cn';
 import { APP_CONFIG } from '@/config';
+import { LogoMark } from '@/components/common/Logo';
 
 dayjs.extend(relativeTime);
 dayjs.locale('zh-cn');
@@ -275,22 +275,14 @@ const BrandBadge: React.FC<{ style?: React.CSSProperties }> = ({ style }) => (
   <div style={{
     display: 'flex',
     alignItems: 'center',
-    gap: 8,
+    gap: 10,
     marginBottom: 32,
     ...style,
   }}>
-    <div style={{
-      width: 36,
-      height: 36,
-      borderRadius: tokens.radiusSm,
-      background: tokens.primaryGradient,
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'center',
-      boxShadow: '0 2px 8px rgba(26,86,219,0.3)',
-    }}>
-      <ShareAltOutlined style={{ fontSize: 18, color: '#fff' }} />
-    </div>
+    <LogoMark
+      size={36}
+      style={{ filter: 'drop-shadow(0 2px 8px rgba(37,99,235,0.22))' }}
+    />
     <span style={{
       fontSize: 15,
       fontWeight: 700,
@@ -720,22 +712,7 @@ const ShareViewerPage: React.FC = () => {
       }}>
         {/* Left: Brand */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <div style={{
-            width: 32,
-            height: 32,
-            borderRadius: 8,
-            background: tokens.primary,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            flexShrink: 0,
-            color: '#fff',
-          }}>
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
-              <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
-            </svg>
-          </div>
+          <LogoMark size={32} />
           <Typography.Text style={{
             fontSize: 14,
             fontWeight: 600,
@@ -909,21 +886,7 @@ const ShareViewerPage: React.FC = () => {
           color: tokens.textTertiary,
           fontSize: 12,
         }}>
-          <div style={{
-            width: 18,
-            height: 18,
-            borderRadius: 4,
-            background: tokens.primary,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            color: '#fff',
-          }}>
-            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-              <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
-              <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
-            </svg>
-          </div>
+          <LogoMark size={20} />
           本文档分享，来自 <span style={{ fontWeight: 600, color: tokens.textSecondary }}>{APP_CONFIG.name}</span>
         </div>
       </footer>
