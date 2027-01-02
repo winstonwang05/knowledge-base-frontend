@@ -4,4 +4,4 @@ export { EmptyState } from './EmptyState';
 export { StatCard } from './StatCard';
 export { MarkdownEditor } from './MarkdownEditor';
 export { AIWritingAssistant } from './AIWritingAssistant';
-export { Logo } from './Logo';
+export { Logo, LogoMark } from './Logo';
